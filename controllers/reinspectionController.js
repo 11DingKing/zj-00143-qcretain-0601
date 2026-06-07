@@ -1,51 +1,60 @@
-const { ReinspectionRequest, Batch, InspectionRecord, InspectionItem } = require('../models');
-const { AppError } = require('../middleware/errorHandler');
-const { evaluateTestValue } = require('../utils/helpers');
+const {
+  ReinspectionRequest,
+  Batch,
+  InspectionRecord,
+  InspectionItem,
+} = require("../models");
+const { AppError } = require("../middleware/errorHandler");
+const {
+  evaluateTestValue,
+  evaluateBatchOverallResult,
+  getLatestEffectiveRecord,
+} = require("../utils/helpers");
 
 exports.createReinspectionRequest = async (req, res, next) => {
   try {
     const { batchId, inspectionRecordId, reason, requestedBy } = req.body;
 
     if (!batchId || !inspectionRecordId || !reason || !requestedBy) {
-      return next(new AppError('请填写所有必填字段', 400));
+      return next(new AppError("请填写所有必填字段", 400));
     }
 
     const batch = await Batch.findById(batchId);
     if (!batch) {
-      return next(new AppError('批次不存在', 404));
+      return next(new AppError("批次不存在", 404));
     }
 
     if (!batch.isMarginallyFailed) {
-      return next(new AppError('只有边缘超标的检测项目才能申请复检', 400));
+      return next(new AppError("只有边缘超标的检测项目才能申请复检", 400));
     }
 
     const originalRecord = await InspectionRecord.findById(inspectionRecordId);
     if (!originalRecord) {
-      return next(new AppError('检测记录不存在', 404));
+      return next(new AppError("检测记录不存在", 404));
     }
 
     if (!originalRecord.isMarginallyFailed) {
-      return next(new AppError('该检测项目不属于边缘超标，不能申请复检', 400));
+      return next(new AppError("该检测项目不属于边缘超标，不能申请复检", 400));
     }
 
-    if (originalRecord.inspectionType !== 'initial') {
-      return next(new AppError('只能对初检结果申请复检', 400));
+    if (originalRecord.inspectionType !== "initial") {
+      return next(new AppError("只能对初检结果申请复检", 400));
     }
 
     const existingRequest = await ReinspectionRequest.findOne({
       inspectionRecordId,
-      status: { $in: ['pending', 'approved'] },
+      status: { $in: ["pending", "approved"] },
     });
     if (existingRequest) {
-      return next(new AppError('该检测项目已有待处理的复检申请', 400));
+      return next(new AppError("该检测项目已有待处理的复检申请", 400));
     }
 
     const completedRequests = await ReinspectionRequest.find({
       inspectionRecordId,
-      status: 'completed',
+      status: "completed",
     });
     if (completedRequests.length >= 1) {
-      return next(new AppError('每个检测项目只能复检一次', 400));
+      return next(new AppError("每个检测项目只能复检一次", 400));
     }
 
     const request = new ReinspectionRequest({
@@ -59,18 +68,18 @@ exports.createReinspectionRequest = async (req, res, next) => {
       marginExceeded: originalRecord.testValue - originalRecord.maxLimit,
       reason,
       requestedBy,
-      status: 'pending',
+      status: "pending",
     });
 
     await request.save();
 
     batch.reinspectionApplied = true;
-    batch.inspectionStatus = 'reinspecting';
+    batch.inspectionStatus = "reinspecting";
     await batch.save();
 
     res.status(201).json({
       success: true,
-      message: '复检申请已提交',
+      message: "复检申请已提交",
       data: request,
     });
   } catch (error) {
@@ -80,7 +89,13 @@ exports.createReinspectionRequest = async (req, res, next) => {
 
 exports.getReinspectionRequests = async (req, res, next) => {
   try {
-    const { batchId, status, inspectionItemCode, page = 1, limit = 10 } = req.query;
+    const {
+      batchId,
+      status,
+      inspectionItemCode,
+      page = 1,
+      limit = 10,
+    } = req.query;
 
     const query = {};
     if (batchId) query.batchId = batchId;
@@ -117,10 +132,12 @@ exports.getReinspectionRequestById = async (req, res, next) => {
 
     const request = await ReinspectionRequest.findById(id);
     if (!request) {
-      return next(new AppError('复检申请不存在', 404));
+      return next(new AppError("复检申请不存在", 404));
     }
 
-    const originalRecord = await InspectionRecord.findById(request.inspectionRecordId);
+    const originalRecord = await InspectionRecord.findById(
+      request.inspectionRecordId,
+    );
     const reinspectionRecord = request.reinspectionRecordId
       ? await InspectionRecord.findById(request.reinspectionRecordId)
       : null;
@@ -144,19 +161,19 @@ exports.approveReinspection = async (req, res, next) => {
     const { approvedBy } = req.body;
 
     if (!approvedBy) {
-      return next(new AppError('请提供审批人', 400));
+      return next(new AppError("请提供审批人", 400));
     }
 
     const request = await ReinspectionRequest.findById(id);
     if (!request) {
-      return next(new AppError('复检申请不存在', 404));
+      return next(new AppError("复检申请不存在", 404));
     }
 
-    if (request.status !== 'pending') {
-      return next(new AppError('只有待审批的申请才能审批', 400));
+    if (request.status !== "pending") {
+      return next(new AppError("只有待审批的申请才能审批", 400));
     }
 
-    request.status = 'approved';
+    request.status = "approved";
     request.approvedBy = approvedBy;
     request.approvedAt = new Date();
 
@@ -164,7 +181,7 @@ exports.approveReinspection = async (req, res, next) => {
 
     res.json({
       success: true,
-      message: '复检申请已批准',
+      message: "复检申请已批准",
       data: request,
     });
   } catch (error) {
@@ -178,19 +195,19 @@ exports.rejectReinspection = async (req, res, next) => {
     const { approvedBy, rejectionReason } = req.body;
 
     if (!approvedBy || !rejectionReason) {
-      return next(new AppError('请提供审批人和驳回理由', 400));
+      return next(new AppError("请提供审批人和驳回理由", 400));
     }
 
     const request = await ReinspectionRequest.findById(id);
     if (!request) {
-      return next(new AppError('复检申请不存在', 404));
+      return next(new AppError("复检申请不存在", 404));
     }
 
-    if (request.status !== 'pending') {
-      return next(new AppError('只有待审批的申请才能审批', 400));
+    if (request.status !== "pending") {
+      return next(new AppError("只有待审批的申请才能审批", 400));
     }
 
-    request.status = 'rejected';
+    request.status = "rejected";
     request.approvedBy = approvedBy;
     request.approvedAt = new Date();
     request.rejectionReason = rejectionReason;
@@ -201,17 +218,17 @@ exports.rejectReinspection = async (req, res, next) => {
     if (batch) {
       const otherPendingRequests = await ReinspectionRequest.countDocuments({
         batchId: request.batchId,
-        status: { $in: ['pending', 'approved'] },
+        status: { $in: ["pending", "approved"] },
       });
       if (otherPendingRequests === 0) {
-        batch.inspectionStatus = 'completed';
+        batch.inspectionStatus = "completed";
         await batch.save();
       }
     }
 
     res.json({
       success: true,
-      message: '复检申请已驳回',
+      message: "复检申请已驳回",
       data: request,
     });
   } catch (error) {
@@ -225,36 +242,43 @@ exports.submitReinspectionResult = async (req, res, next) => {
     const { testValue, testedBy, remarks } = req.body;
 
     if (testValue === undefined || !testedBy) {
-      return next(new AppError('请提供检测值和检测人', 400));
+      return next(new AppError("请提供检测值和检测人", 400));
     }
 
     const request = await ReinspectionRequest.findById(requestId);
     if (!request) {
-      return next(new AppError('复检申请不存在', 404));
+      return next(new AppError("复检申请不存在", 404));
     }
 
-    if (request.status !== 'approved') {
-      return next(new AppError('只有已批准的复检申请才能录入结果', 400));
+    if (request.status !== "approved") {
+      return next(new AppError("只有已批准的复检申请才能录入结果", 400));
     }
 
-    const originalRecord = await InspectionRecord.findById(request.inspectionRecordId);
+    const originalRecord = await InspectionRecord.findById(
+      request.inspectionRecordId,
+    );
     if (!originalRecord) {
-      return next(new AppError('原始检测记录不存在', 404));
+      return next(new AppError("原始检测记录不存在", 404));
     }
 
-    const inspectionItem = await InspectionItem.findOne({ code: request.inspectionItemCode });
+    const inspectionItem = await InspectionItem.findOne({
+      code: request.inspectionItemCode,
+    });
     if (!inspectionItem) {
-      return next(new AppError('检测项目不存在', 404));
+      return next(new AppError("检测项目不存在", 404));
     }
 
-    const { isPassed, isMarginallyFailed } = evaluateTestValue(inspectionItem, testValue);
+    const { isPassed, isMarginallyFailed } = evaluateTestValue(
+      inspectionItem,
+      testValue,
+    );
 
     const reinspectionRecord = new InspectionRecord({
       batchId: request.batchId,
       inspectionItemId: inspectionItem._id,
       inspectionItemCode: request.inspectionItemCode,
       inspectionItemName: request.inspectionItemName,
-      inspectionType: 'reinspection',
+      inspectionType: "reinspection",
       reinspectionRound: 2,
       testValue,
       unit: inspectionItem.unit,
@@ -264,50 +288,47 @@ exports.submitReinspectionResult = async (req, res, next) => {
       isMarginallyFailed,
       testedBy,
       testedAt: new Date(),
-      remarks: remarks || '复检结果',
+      remarks: remarks || "复检结果",
     });
 
     await reinspectionRecord.save();
 
-    request.status = 'completed';
+    request.status = "completed";
     request.reinspectionRecordId = reinspectionRecord._id;
     request.completedAt = new Date();
     await request.save();
 
     const batch = await Batch.findById(request.batchId);
     if (batch) {
-      const allRecords = await InspectionRecord.find({ batchId: batch._id });
-
-      const groupedRecords = {};
-      allRecords.forEach(record => {
-        if (!groupedRecords[record.inspectionItemCode]) {
-          groupedRecords[record.inspectionItemCode] = [];
-        }
-        groupedRecords[record.inspectionItemCode].push(record);
+      const allRecords = await InspectionRecord.find({
+        batchId: batch._id,
+      }).sort({
+        inspectionType: 1,
+        reinspectionRound: -1,
+        createdAt: -1,
       });
 
-      let allPassed = true;
-      let hasMarginallyFailed = false;
+      const overallEvaluation = evaluateBatchOverallResult(allRecords);
 
-      Object.values(groupedRecords).forEach(itemRecords => {
-        const finalRecord = itemRecords.find(r => r.inspectionType === 'reinspection') || itemRecords[0];
-        if (!finalRecord.isPassed) allPassed = false;
-        if (finalRecord.isMarginallyFailed) hasMarginallyFailed = true;
-      });
-
-      batch.isMarginallyFailed = hasMarginallyFailed;
-      batch.inspectionStatus = 'completed';
-      batch.status = allPassed ? 'qualified' : 'unqualified';
+      batch.isMarginallyFailed = overallEvaluation.hasMarginallyFailed;
+      batch.inspectionStatus = "completed";
+      batch.status = overallEvaluation.overallResult;
       await batch.save();
     }
 
+    const finalOverallResult = batch
+      ? batch.status
+      : isPassed
+        ? "qualified"
+        : "unqualified";
+
     res.json({
       success: true,
-      message: isPassed ? '复检合格' : '复检不合格',
+      message: isPassed ? "复检合格" : "复检不合格",
       data: {
         request,
         reinspectionRecord,
-        overallResult: isPassed ? 'qualified' : 'unqualified',
+        overallResult: finalOverallResult,
       },
     });
   } catch (error) {
@@ -321,15 +342,18 @@ exports.getBatchReinspections = async (req, res, next) => {
 
     const batch = await Batch.findById(batchId);
     if (!batch) {
-      return next(new AppError('批次不存在', 404));
+      return next(new AppError("批次不存在", 404));
     }
 
-    const requests = await ReinspectionRequest.find({ batchId })
-      .sort({ requestedAt: -1 });
+    const requests = await ReinspectionRequest.find({ batchId }).sort({
+      requestedAt: -1,
+    });
 
     const requestsWithRecords = [];
     for (const request of requests) {
-      const originalRecord = await InspectionRecord.findById(request.inspectionRecordId);
+      const originalRecord = await InspectionRecord.findById(
+        request.inspectionRecordId,
+      );
       const reinspectionRecord = request.reinspectionRecordId
         ? await InspectionRecord.findById(request.reinspectionRecordId)
         : null;
