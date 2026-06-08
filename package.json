@@ -7,7 +7,9 @@
     "start": "node app.js",
     "dev": "nodemon app.js",
     "seed": "node scripts/seed.js",
-    "init": "node scripts/init.js"
+    "init": "node scripts/init.js",
+    "seed-expiry": "node scripts/seed-expiry.js",
+    "lint": "node -e \"require('./app.js')\" 2>&1 | head -50"
   },
   "dependencies": {
     "express": "^4.18.2",

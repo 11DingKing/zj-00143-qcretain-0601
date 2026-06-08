@@ -1,4 +1,4 @@
-const moment = require('moment');
+const moment = require("moment");
 
 function evaluateTestValue(item, value, marginThreshold = 0.1) {
   let isPassed = true;
@@ -32,7 +32,7 @@ function getLatestEffectiveRecord(records) {
 
   const sortedRecords = [...records].sort((a, b) => {
     if (a.inspectionType !== b.inspectionType) {
-      return a.inspectionType === 'reinspection' ? -1 : 1;
+      return a.inspectionType === "reinspection" ? -1 : 1;
     }
     if (a.reinspectionRound !== b.reinspectionRound) {
       return b.reinspectionRound - a.reinspectionRound;
@@ -45,7 +45,7 @@ function getLatestEffectiveRecord(records) {
 
 function evaluateBatchOverallResult(inspectionRecords) {
   const groupedRecords = {};
-  inspectionRecords.forEach(record => {
+  inspectionRecords.forEach((record) => {
     if (!groupedRecords[record.inspectionItemCode]) {
       groupedRecords[record.inspectionItemCode] = [];
     }
@@ -56,7 +56,7 @@ function evaluateBatchOverallResult(inspectionRecords) {
   let hasMarginallyFailed = false;
   const failedItems = [];
 
-  Object.values(groupedRecords).forEach(itemRecords => {
+  Object.values(groupedRecords).forEach((itemRecords) => {
     const finalRecord = getLatestEffectiveRecord(itemRecords);
     if (!finalRecord) return;
 
@@ -79,25 +79,106 @@ function evaluateBatchOverallResult(inspectionRecords) {
     allPassed,
     hasMarginallyFailed,
     failedItems,
-    overallResult: allPassed ? 'qualified' : 'unqualified',
+    overallResult: allPassed ? "qualified" : "unqualified",
   };
 }
 
 function generateReportNo(batch) {
-  const dateStr = moment(batch.productionDate).format('YYYYMMDD');
-  const random = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
+  const dateStr = moment(batch.productionDate).format("YYYYMMDD");
+  const random = Math.floor(Math.random() * 10000)
+    .toString()
+    .padStart(4, "0");
   return `QC-${dateStr}-${random}`;
+}
+
+function generateDestructionNo() {
+  const dateStr = moment().format("YYYYMMDD");
+  const random = Math.floor(Math.random() * 10000)
+    .toString()
+    .padStart(4, "0");
+  return `DS-${dateStr}-${random}`;
 }
 
 function checkExpiryStatus(sample) {
   const now = moment();
   const expiryDate = moment(sample.expiryDate);
-  const daysUntilExpiry = expiryDate.diff(now, 'days');
+  const daysUntilExpiry = expiryDate.diff(now, "days");
+  const warningDays = sample.expiryWarningDays || 30;
+  const urgencyDays = sample.urgencyDays || 7;
+
+  const isExpired = daysUntilExpiry <= 0;
+  const isExpiringSoon = daysUntilExpiry <= warningDays && daysUntilExpiry > 0;
+  const isUrgent = daysUntilExpiry <= urgencyDays && daysUntilExpiry > 0;
+  const isOverdue =
+    isExpired &&
+    sample.status !== "destroyed" &&
+    sample.status !== "used_for_recall";
+
+  let priority = "normal";
+  if (isOverdue) {
+    priority = "overdue";
+  } else if (isUrgent) {
+    priority = "urgent";
+  } else if (isExpiringSoon) {
+    priority = "normal";
+  }
+
+  let statusLabel = "正常";
+  let statusColor = "green";
+  if (isOverdue) {
+    statusLabel = "已逾期";
+    statusColor = "red";
+  } else if (isUrgent) {
+    statusLabel = "即将到期";
+    statusColor = "orange";
+  } else if (isExpiringSoon) {
+    statusLabel = "临期提醒";
+    statusColor = "yellow";
+  }
 
   return {
-    isExpiringSoon: daysUntilExpiry <= sample.expiryWarningDays && daysUntilExpiry > 0,
-    isExpired: daysUntilExpiry <= 0,
+    isExpiringSoon,
+    isExpired,
+    isUrgent,
+    isOverdue,
     daysUntilExpiry,
+    priority,
+    statusLabel,
+    statusColor,
+    warningDays,
+    urgencyDays,
+  };
+}
+
+function determineReminderType(sample, expiryInfo) {
+  if (expiryInfo.isOverdue) {
+    return "destruction";
+  }
+
+  const daysUntil = expiryInfo.daysUntilExpiry;
+  const warningDays = sample.expiryWarningDays || 30;
+  const urgencyDays = sample.urgencyDays || 7;
+
+  if (daysUntil <= urgencyDays) {
+    return "destruction";
+  }
+
+  if (daysUntil <= warningDays && daysUntil > urgencyDays) {
+    return "reinspection";
+  }
+
+  return null;
+}
+
+function calculateProcessingTimeliness(sample, processingDate) {
+  const expiryDate = moment(sample.expiryDate);
+  const processDate = moment(processingDate);
+  const daysDiff = processDate.diff(expiryDate, "days");
+
+  return {
+    processedOnTime: daysDiff <= 0,
+    processingDurationDays: Math.abs(daysDiff),
+    daysOverdue: daysDiff > 0 ? daysDiff : 0,
   };
 }
 
@@ -106,5 +187,8 @@ module.exports = {
   getLatestEffectiveRecord,
   evaluateBatchOverallResult,
   generateReportNo,
+  generateDestructionNo,
   checkExpiryStatus,
+  determineReminderType,
+  calculateProcessingTimeliness,
 };
