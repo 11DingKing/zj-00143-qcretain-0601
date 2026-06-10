@@ -15,6 +15,15 @@ const {
   calculateProcessingTimeliness,
 } = require("../utils/helpers");
 
+const EFFECTIVE_STATUSES = ["qualified", "unqualified", "released"];
+
+function buildEffectiveBatchQuery(baseQuery = {}) {
+  return {
+    ...baseQuery,
+    status: { $in: EFFECTIVE_STATUSES },
+  };
+}
+
 exports.getOverallStatistics = async (req, res, next) => {
   try {
     const { startDate, endDate, productName } = req.query;
@@ -29,7 +38,10 @@ exports.getOverallStatistics = async (req, res, next) => {
     if (productName)
       batchQuery.productName = { $regex: productName, $options: "i" };
 
+    const effectiveQuery = buildEffectiveBatchQuery(batchQuery);
+
     const totalBatches = await Batch.countDocuments(batchQuery);
+    const effectiveBatches = await Batch.countDocuments(effectiveQuery);
     const qualifiedBatches = await Batch.countDocuments({
       ...batchQuery,
       status: { $in: ["qualified", "released"] },
@@ -56,14 +68,14 @@ exports.getOverallStatistics = async (req, res, next) => {
     });
 
     const passRate =
-      totalBatches > 0
-        ? ((qualifiedBatches / totalBatches) * 100).toFixed(2)
+      effectiveBatches > 0
+        ? ((qualifiedBatches / effectiveBatches) * 100).toFixed(2)
         : 0;
 
-    const allBatches = await Batch.find(batchQuery);
+    const effectiveBatchesList = await Batch.find(effectiveQuery);
     let totalQuantity = 0;
     let qualifiedQuantity = 0;
-    allBatches.forEach((batch) => {
+    effectiveBatchesList.forEach((batch) => {
       totalQuantity += batch.batchSize;
       if (batch.status === "qualified" || batch.status === "released") {
         qualifiedQuantity += batch.batchSize;
@@ -97,6 +109,7 @@ exports.getOverallStatistics = async (req, res, next) => {
       data: {
         overview: {
           totalBatches,
+          effectiveBatches,
           qualifiedBatches,
           unqualifiedBatches,
           releasedBatches,
@@ -104,6 +117,7 @@ exports.getOverallStatistics = async (req, res, next) => {
           pendingBatches,
           inspectingBatches,
           passRate: Number(passRate),
+          excludedBatches: totalBatches - effectiveBatches,
         },
         quantity: {
           totalQuantity,
@@ -141,7 +155,8 @@ exports.getPassRateByProduct = async (req, res, next) => {
       batchQuery.productionDate.$lte = moment(endDate).endOf("day").toDate();
     }
 
-    const batches = await Batch.find(batchQuery);
+    const effectiveQuery = buildEffectiveBatchQuery(batchQuery);
+    const batches = await Batch.find(effectiveQuery);
 
     const productStats = {};
     batches.forEach((batch) => {
@@ -456,12 +471,14 @@ exports.getPassRateTrend = async (req, res, next) => {
       const monthEnd = monthStart.clone().endOf("month");
       const monthLabel = monthStart.format("YYYY-MM");
 
-      const batches = await Batch.find({
+      const monthQuery = {
         productionDate: {
           $gte: monthStart.toDate(),
           $lte: monthEnd.toDate(),
         },
-      });
+      };
+      const effectiveQuery = buildEffectiveBatchQuery(monthQuery);
+      const batches = await Batch.find(effectiveQuery);
 
       const total = batches.length;
       const qualified = batches.filter(
@@ -502,7 +519,8 @@ exports.getProductionLineStats = async (req, res, next) => {
       query.productionDate.$lte = moment(endDate).endOf("day").toDate();
     }
 
-    const batches = await Batch.find(query);
+    const effectiveQuery = buildEffectiveBatchQuery(query);
+    const batches = await Batch.find(effectiveQuery);
 
     const lineStats = {};
     batches.forEach((batch) => {
@@ -554,7 +572,6 @@ exports.getProductionLineStats = async (req, res, next) => {
   }
 };
 
-
 exports.getRetentionExpiryList = async (req, res, next) => {
   try {
     const {
@@ -574,14 +591,15 @@ exports.getRetentionExpiryList = async (req, res, next) => {
     const query = {};
     if (status) query.status = status;
     if (priority) query.processingPriority = priority;
-    if (isOverdue !== undefined) query.isOverdue = isOverdue === 'true';
-    if (batchNo) query.batchNo = { $regex: batchNo, $options: 'i' };
-    if (productName) query.productName = { $regex: productName, $options: 'i' };
-    if (storageLocation) query.storageLocation = { $regex: storageLocation, $options: 'i' };
+    if (isOverdue !== undefined) query.isOverdue = isOverdue === "true";
+    if (batchNo) query.batchNo = { $regex: batchNo, $options: "i" };
+    if (productName) query.productName = { $regex: productName, $options: "i" };
+    if (storageLocation)
+      query.storageLocation = { $regex: storageLocation, $options: "i" };
     if (startDate) query.expiryDate = { $gte: moment(startDate).toDate() };
     if (endDate) {
       query.expiryDate = query.expiryDate || {};
-      query.expiryDate.$lte = moment(endDate).endOf('day').toDate();
+      query.expiryDate.$lte = moment(endDate).endOf("day").toDate();
     }
 
     const skip = (page - 1) * limit;
@@ -601,11 +619,13 @@ exports.getRetentionExpiryList = async (req, res, next) => {
       samples.map(async (sample) => {
         const expiryInfo = checkExpiryStatus(sample);
         const batch = await Batch.findById(sample.batchId);
-        const report = await InspectionReport.findOne({ batchId: sample.batchId });
+        const report = await InspectionReport.findOne({
+          batchId: sample.batchId,
+        });
 
         const pendingReminders = await RetentionReminder.find({
           retentionSampleId: sample._id,
-          status: { $in: ['pending', 'processing'] },
+          status: { $in: ["pending", "processing"] },
         });
 
         const lastReinspection = await RetentionReinspection.findOne({
@@ -619,30 +639,41 @@ exports.getRetentionExpiryList = async (req, res, next) => {
         return {
           ...sample.toObject(),
           expiryInfo,
-          batch: batch ? {
-            batchNo: batch.batchNo,
-            productionDate: batch.productionDate,
-            productionLine: batch.productionLine,
-            status: batch.status,
-          } : null,
-          report: report ? {
-            reportNo: report.reportNo,
-            overallResult: report.overallResult,
-            issuedAt: report.issuedAt,
-          } : null,
+          batch: batch
+            ? {
+                batchNo: batch.batchNo,
+                productionDate: batch.productionDate,
+                productionLine: batch.productionLine,
+                status: batch.status,
+              }
+            : null,
+          report: report
+            ? {
+                reportNo: report.reportNo,
+                overallResult: report.overallResult,
+                issuedAt: report.issuedAt,
+              }
+            : null,
           pendingReminders,
           lastReinspection,
           lastDestruction,
         };
-      })
+      }),
     );
 
     if (expiryStatus) {
       const filtered = samplesWithDetail.filter((s) => {
-        if (expiryStatus === 'overdue') return s.expiryInfo.isOverdue;
-        if (expiryStatus === 'urgent') return s.expiryInfo.isUrgent && !s.expiryInfo.isOverdue;
-        if (expiryStatus === 'expiring') return s.expiryInfo.isExpiringSoon && !s.expiryInfo.isUrgent && !s.expiryInfo.isOverdue;
-        if (expiryStatus === 'normal') return !s.expiryInfo.isExpiringSoon && !s.expiryInfo.isOverdue;
+        if (expiryStatus === "overdue") return s.expiryInfo.isOverdue;
+        if (expiryStatus === "urgent")
+          return s.expiryInfo.isUrgent && !s.expiryInfo.isOverdue;
+        if (expiryStatus === "expiring")
+          return (
+            s.expiryInfo.isExpiringSoon &&
+            !s.expiryInfo.isUrgent &&
+            !s.expiryInfo.isOverdue
+          );
+        if (expiryStatus === "normal")
+          return !s.expiryInfo.isExpiringSoon && !s.expiryInfo.isOverdue;
         return true;
       });
 
@@ -687,34 +718,49 @@ exports.getRetentionExpiryList = async (req, res, next) => {
 function calculateExpirySummary(samples) {
   const total = samples.length;
   const overdue = samples.filter((s) => s.expiryInfo.isOverdue).length;
-  const urgent = samples.filter((s) => s.expiryInfo.isUrgent && !s.expiryInfo.isOverdue).length;
-  const expiring = samples.filter((s) => s.expiryInfo.isExpiringSoon && !s.expiryInfo.isUrgent && !s.expiryInfo.isOverdue).length;
-  const normal = samples.filter((s) => !s.expiryInfo.isExpiringSoon && !s.expiryInfo.isOverdue).length;
-  const destroyed = samples.filter((s) => s.status === 'destroyed').length;
-  const inStorage = samples.filter((s) => s.status === 'in_storage').length;
-  const pendingReinspection = samples.filter((s) => s.status === 'pending_reinspection').length;
-  const pendingDestruction = samples.filter((s) => s.status === 'pending_destruction').length;
+  const urgent = samples.filter(
+    (s) => s.expiryInfo.isUrgent && !s.expiryInfo.isOverdue,
+  ).length;
+  const expiring = samples.filter(
+    (s) =>
+      s.expiryInfo.isExpiringSoon &&
+      !s.expiryInfo.isUrgent &&
+      !s.expiryInfo.isOverdue,
+  ).length;
+  const normal = samples.filter(
+    (s) => !s.expiryInfo.isExpiringSoon && !s.expiryInfo.isOverdue,
+  ).length;
+  const destroyed = samples.filter((s) => s.status === "destroyed").length;
+  const inStorage = samples.filter((s) => s.status === "in_storage").length;
+  const pendingReinspection = samples.filter(
+    (s) => s.status === "pending_reinspection",
+  ).length;
+  const pendingDestruction = samples.filter(
+    (s) => s.status === "pending_destruction",
+  ).length;
 
   const byPriority = {
-    overdue: samples.filter((s) => s.processingPriority === 'overdue').length,
-    urgent: samples.filter((s) => s.processingPriority === 'urgent').length,
-    normal: samples.filter((s) => s.processingPriority === 'normal').length,
+    overdue: samples.filter((s) => s.processingPriority === "overdue").length,
+    urgent: samples.filter((s) => s.processingPriority === "urgent").length,
+    normal: samples.filter((s) => s.processingPriority === "normal").length,
   };
 
   const byLocation = {};
   samples.forEach((s) => {
-    const loc = s.storageLocation || '未知';
+    const loc = s.storageLocation || "未知";
     if (!byLocation[loc]) byLocation[loc] = 0;
     byLocation[loc]++;
   });
 
   const byProduct = {};
   samples.forEach((s) => {
-    const prod = s.productName || '未知';
-    if (!byProduct[prod]) byProduct[prod] = { total: 0, overdue: 0, expiring: 0 };
+    const prod = s.productName || "未知";
+    if (!byProduct[prod])
+      byProduct[prod] = { total: 0, overdue: 0, expiring: 0 };
     byProduct[prod].total++;
     if (s.expiryInfo.isOverdue) byProduct[prod].overdue++;
-    if (s.expiryInfo.isExpiringSoon && !s.expiryInfo.isOverdue) byProduct[prod].expiring++;
+    if (s.expiryInfo.isExpiringSoon && !s.expiryInfo.isOverdue)
+      byProduct[prod].expiring++;
   });
 
   return {
@@ -743,53 +789,77 @@ function calculateExpirySummary(samples) {
 
 exports.getRetentionDisposalRate = async (req, res, next) => {
   try {
-    const { startDate, endDate, productName, groupBy = 'month' } = req.query;
+    const { startDate, endDate, productName, groupBy = "month" } = req.query;
 
     const destructionQuery = {};
-    if (startDate) destructionQuery.destructionDate = { $gte: moment(startDate).toDate() };
+    if (startDate)
+      destructionQuery.destructionDate = { $gte: moment(startDate).toDate() };
     if (endDate) {
       destructionQuery.destructionDate = destructionQuery.destructionDate || {};
-      destructionQuery.destructionDate.$lte = moment(endDate).endOf('day').toDate();
+      destructionQuery.destructionDate.$lte = moment(endDate)
+        .endOf("day")
+        .toDate();
     }
 
     const reminderQuery = {};
-    if (startDate) reminderQuery.reminderDate = { $gte: moment(startDate).toDate() };
+    if (startDate)
+      reminderQuery.reminderDate = { $gte: moment(startDate).toDate() };
     if (endDate) {
       reminderQuery.reminderDate = reminderQuery.reminderDate || {};
-      reminderQuery.reminderDate.$lte = moment(endDate).endOf('day').toDate();
+      reminderQuery.reminderDate.$lte = moment(endDate).endOf("day").toDate();
     }
 
-    const destructions = await DestructionRecord.find(destructionQuery).sort({ destructionDate: 1 });
-    const reminders = await RetentionReminder.find({ ...reminderQuery, status: 'completed' }).sort({ reminderDate: 1 });
-    const reinspections = await RetentionReinspection.find({}).sort({ reinspectionDate: 1 });
+    const destructions = await DestructionRecord.find(destructionQuery).sort({
+      destructionDate: 1,
+    });
+    const reminders = await RetentionReminder.find({
+      ...reminderQuery,
+      status: "completed",
+    }).sort({ reminderDate: 1 });
+    const reinspections = await RetentionReinspection.find({}).sort({
+      reinspectionDate: 1,
+    });
 
     let filteredDestructions = destructions;
     let filteredReminders = reminders;
     if (productName) {
       filteredDestructions = destructions.filter((d) =>
-        d.productName.toLowerCase().includes(productName.toLowerCase())
+        d.productName.toLowerCase().includes(productName.toLowerCase()),
       );
       filteredReminders = reminders.filter((r) =>
-        r.productName.toLowerCase().includes(productName.toLowerCase())
+        r.productName.toLowerCase().includes(productName.toLowerCase()),
       );
     }
 
-    const totalProcessed = filteredDestructions.length + filteredReminders.filter((r) => r.processingResult === 'reinspected').length;
-    const onTimeProcessed = filteredDestructions.filter((d) => !d.isExpired).length +
-      filteredReminders.filter((r) => r.processingResult === 'reinspected' && !r.isOverdue).length;
-    const overdueProcessed = filteredDestructions.filter((d) => d.isExpired).length +
-      filteredReminders.filter((r) => r.processingResult === 'reinspected' && r.isOverdue).length;
+    const totalProcessed =
+      filteredDestructions.length +
+      filteredReminders.filter((r) => r.processingResult === "reinspected")
+        .length;
+    const onTimeProcessed =
+      filteredDestructions.filter((d) => !d.isExpired).length +
+      filteredReminders.filter(
+        (r) => r.processingResult === "reinspected" && !r.isOverdue,
+      ).length;
+    const overdueProcessed =
+      filteredDestructions.filter((d) => d.isExpired).length +
+      filteredReminders.filter(
+        (r) => r.processingResult === "reinspected" && r.isOverdue,
+      ).length;
 
-    const overallRate = totalProcessed > 0 ? Number(((onTimeProcessed / totalProcessed) * 100).toFixed(2)) : 100;
+    const overallRate =
+      totalProcessed > 0
+        ? Number(((onTimeProcessed / totalProcessed) * 100).toFixed(2))
+        : 100;
 
     const pendingReminders = await RetentionReminder.find({
-      status: { $in: ['pending', 'processing'] },
+      status: { $in: ["pending", "processing"] },
     });
 
     const byReason = {};
     filteredDestructions.forEach((d) => {
-      const reason = d.destructionReason || 'unknown';
-      if (!byReason[reason]) byReason[reason] = { count: 0, onTime: 0, overdue: 0 };
+      const reason = d.destructionReason || "unknown";
+      if (!byReason[reason])
+        byReason[reason] = { count: 0, onTime: 0, overdue: 0 };
       byReason[reason].count++;
       if (d.isExpired) byReason[reason].overdue++;
       else byReason[reason].onTime++;
@@ -797,31 +867,34 @@ exports.getRetentionDisposalRate = async (req, res, next) => {
 
     const byMethod = {};
     filteredDestructions.forEach((d) => {
-      const method = d.destructionMethod || 'unknown';
-      if (!byMethod[method]) byMethod[method] = { count: 0, onTime: 0, overdue: 0 };
+      const method = d.destructionMethod || "unknown";
+      if (!byMethod[method])
+        byMethod[method] = { count: 0, onTime: 0, overdue: 0 };
       byMethod[method].count++;
       if (d.isExpired) byMethod[method].overdue++;
       else byMethod[method].onTime++;
     });
 
     let trendData = [];
-    if (groupBy === 'month') {
+    if (groupBy === "month") {
       const monthsNum = 6;
       for (let i = monthsNum - 1; i >= 0; i--) {
-        const monthStart = moment().subtract(i, 'months').startOf('month');
-        const monthEnd = monthStart.clone().endOf('month');
-        const monthLabel = monthStart.format('YYYY-MM');
+        const monthStart = moment().subtract(i, "months").startOf("month");
+        const monthEnd = monthStart.clone().endOf("month");
+        const monthLabel = monthStart.format("YYYY-MM");
 
         const monthDestructions = filteredDestructions.filter((d) =>
-          moment(d.destructionDate).isBetween(monthStart, monthEnd, null, '[]')
+          moment(d.destructionDate).isBetween(monthStart, monthEnd, null, "[]"),
         );
-        const monthReinspections = filteredReminders.filter((r) =>
-          r.processingResult === 'reinspected' &&
-          moment(r.processedAt).isBetween(monthStart, monthEnd, null, '[]')
+        const monthReinspections = filteredReminders.filter(
+          (r) =>
+            r.processingResult === "reinspected" &&
+            moment(r.processedAt).isBetween(monthStart, monthEnd, null, "[]"),
         );
 
         const monthTotal = monthDestructions.length + monthReinspections.length;
-        const monthOnTime = monthDestructions.filter((d) => !d.isExpired).length +
+        const monthOnTime =
+          monthDestructions.filter((d) => !d.isExpired).length +
           monthReinspections.filter((r) => !r.isOverdue).length;
 
         trendData.push({
@@ -829,41 +902,73 @@ exports.getRetentionDisposalRate = async (req, res, next) => {
           total: monthTotal,
           onTime: monthOnTime,
           overdue: monthTotal - monthOnTime,
-          rate: monthTotal > 0 ? Number(((monthOnTime / monthTotal) * 100).toFixed(2)) : 100,
+          rate:
+            monthTotal > 0
+              ? Number(((monthOnTime / monthTotal) * 100).toFixed(2))
+              : 100,
           destructions: monthDestructions.length,
           reinspections: monthReinspections.length,
         });
       }
-    } else if (groupBy === 'product') {
+    } else if (groupBy === "product") {
       const productMap = {};
 
       filteredDestructions.forEach((d) => {
         const key = d.productName;
-        if (!productMap[key]) productMap[key] = { productName: key, total: 0, onTime: 0, overdue: 0, destructions: 0, reinspections: 0 };
+        if (!productMap[key])
+          productMap[key] = {
+            productName: key,
+            total: 0,
+            onTime: 0,
+            overdue: 0,
+            destructions: 0,
+            reinspections: 0,
+          };
         productMap[key].total++;
         productMap[key].destructions++;
         if (d.isExpired) productMap[key].overdue++;
         else productMap[key].onTime++;
       });
 
-      filteredReminders.filter((r) => r.processingResult === 'reinspected').forEach((r) => {
-        const key = r.productName;
-        if (!productMap[key]) productMap[key] = { productName: key, total: 0, onTime: 0, overdue: 0, destructions: 0, reinspections: 0 };
-        productMap[key].total++;
-        productMap[key].reinspections++;
-        if (r.isOverdue) productMap[key].overdue++;
-        else productMap[key].onTime++;
-      });
+      filteredReminders
+        .filter((r) => r.processingResult === "reinspected")
+        .forEach((r) => {
+          const key = r.productName;
+          if (!productMap[key])
+            productMap[key] = {
+              productName: key,
+              total: 0,
+              onTime: 0,
+              overdue: 0,
+              destructions: 0,
+              reinspections: 0,
+            };
+          productMap[key].total++;
+          productMap[key].reinspections++;
+          if (r.isOverdue) productMap[key].overdue++;
+          else productMap[key].onTime++;
+        });
 
-      trendData = Object.values(productMap).map((item) => ({
-        ...item,
-        rate: item.total > 0 ? Number(((item.onTime / item.total) * 100).toFixed(2)) : 100,
-      })).sort((a, b) => b.rate - a.rate);
+      trendData = Object.values(productMap)
+        .map((item) => ({
+          ...item,
+          rate:
+            item.total > 0
+              ? Number(((item.onTime / item.total) * 100).toFixed(2))
+              : 100,
+        }))
+        .sort((a, b) => b.rate - a.rate);
     }
 
-    const avgDaysOverdue = filteredDestructions.length > 0
-      ? Number((filteredDestructions.reduce((sum, d) => sum + d.daysOverdue, 0) / filteredDestructions.length).toFixed(1))
-      : 0;
+    const avgDaysOverdue =
+      filteredDestructions.length > 0
+        ? Number(
+            (
+              filteredDestructions.reduce((sum, d) => sum + d.daysOverdue, 0) /
+              filteredDestructions.length
+            ).toFixed(1),
+          )
+        : 0;
 
     res.json({
       success: true,
@@ -874,19 +979,27 @@ exports.getRetentionDisposalRate = async (req, res, next) => {
           overdueProcessed,
           pendingReminders: pendingReminders.length,
           pendingOverdue: pendingReminders.filter((r) => r.isOverdue).length,
-          pendingUrgent: pendingReminders.filter((r) => r.isUrgent && !r.isOverdue).length,
+          pendingUrgent: pendingReminders.filter(
+            (r) => r.isUrgent && !r.isOverdue,
+          ).length,
           overallRate,
           avgDaysOverdue,
         },
         byReason: Object.entries(byReason).map(([reason, data]) => ({
           reason: getReasonLabel(reason),
           ...data,
-          rate: data.count > 0 ? Number(((data.onTime / data.count) * 100).toFixed(2)) : 100,
+          rate:
+            data.count > 0
+              ? Number(((data.onTime / data.count) * 100).toFixed(2))
+              : 100,
         })),
         byMethod: Object.entries(byMethod).map(([method, data]) => ({
           method: getMethodLabel(method),
           ...data,
-          rate: data.count > 0 ? Number(((data.onTime / data.count) * 100).toFixed(2)) : 100,
+          rate:
+            data.count > 0
+              ? Number(((data.onTime / data.count) * 100).toFixed(2))
+              : 100,
         })),
         trend: trendData,
         recentDestructions: filteredDestructions.slice(-10).reverse(),
@@ -900,22 +1013,22 @@ exports.getRetentionDisposalRate = async (req, res, next) => {
 
 function getReasonLabel(reason) {
   const labels = {
-    expired: '到期销毁',
-    reinspection_abnormal: '复检不合格',
-    manual_destruction: '人工销毁',
-    recall_used: '召回使用',
-    unknown: '未知原因',
+    expired: "到期销毁",
+    reinspection_abnormal: "复检不合格",
+    manual_destruction: "人工销毁",
+    recall_used: "召回使用",
+    unknown: "未知原因",
   };
   return labels[reason] || reason;
 }
 
 function getMethodLabel(method) {
   const labels = {
-    incineration: '焚烧',
-    chemical_treatment: '化学处理',
-    burial: '填埋',
-    other: '其他',
-    unknown: '未知方式',
+    incineration: "焚烧",
+    chemical_treatment: "化学处理",
+    burial: "填埋",
+    other: "其他",
+    unknown: "未知方式",
   };
   return labels[method] || method;
 }

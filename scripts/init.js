@@ -413,7 +413,16 @@ async function initDatabase() {
           `  已创建 ${allRecords.length} 条检测记录，最终判定: ${batch.status}`,
         );
 
-        if (batch.status === "released" || batch.status === "qualified") {
+        if (batch.status !== "pending_inspection") {
+          const shelfLabels = ["A", "B", "C", "D", "E", "F", "G", "H"];
+          const sampleStatus =
+            batch.status === "unqualified"
+              ? "pending_destruction"
+              : "in_storage";
+          const sampleRemarks =
+            batch.status === "unqualified"
+              ? "不合格批次留样，待后续处理"
+              : "按规定留样";
           const retentionSample = new RetentionSample({
             batchId: batch._id,
             batchNo: batch.batchNo,
@@ -421,15 +430,15 @@ async function initDatabase() {
             sampleQuantity: 20,
             sampleUnit: "份",
             storageLocation: "留样室A区",
-            shelfPosition: `货架${["A", "B", "C", "D"][createdBatches.length - 1]}-${String(createdBatches.length).padStart(2, "0")}`,
+            shelfPosition: `货架${shelfLabels[(createdBatches.length - 1) % shelfLabels.length]}-${String(createdBatches.length).padStart(2, "0")}`,
             retentionStartDate: moment(batch.productionDate)
               .add(2, "days")
               .toDate(),
             observationPeriodDays: 180,
             expiryDate: moment(batch.productionDate).add(182, "days").toDate(),
-            status: "in_storage",
+            status: sampleStatus,
             isExpiringSoon: false,
-            remarks: "按规定留样",
+            remarks: sampleRemarks,
           });
           await retentionSample.save();
           console.log(`  已创建留样记录`);

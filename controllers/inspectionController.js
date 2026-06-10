@@ -197,29 +197,33 @@ exports.submitInspection = async (req, res, next) => {
       failedItems: overallEvaluation.failedItems,
     };
 
-    if (overallEvaluation.allPassed) {
-      const existingSample = await RetentionSample.findOne({
+    const existingSample = await RetentionSample.findOne({
+      batchId: batch._id,
+    });
+    if (!existingSample) {
+      const sampleStatus = overallEvaluation.allPassed
+        ? "in_storage"
+        : "pending_destruction";
+      const sampleRemarks = overallEvaluation.allPassed
+        ? "检测合格，待完善留样信息"
+        : "检测不合格，留样待后续处理";
+      const defaultSample = new RetentionSample({
         batchId: batch._id,
+        batchNo: batch.batchNo,
+        productName: batch.productName,
+        sampleQuantity: 20,
+        sampleUnit: "份",
+        storageLocation: "待分配",
+        shelfPosition: "待分配",
+        retentionStartDate: new Date(),
+        observationPeriodDays: 180,
+        expiryDate: moment().add(182, "days").toDate(),
+        status: sampleStatus,
+        isExpiringSoon: false,
+        remarks: sampleRemarks,
       });
-      if (!existingSample) {
-        const defaultSample = new RetentionSample({
-          batchId: batch._id,
-          batchNo: batch.batchNo,
-          productName: batch.productName,
-          sampleQuantity: 20,
-          sampleUnit: "份",
-          storageLocation: "待分配",
-          shelfPosition: "待分配",
-          retentionStartDate: new Date(),
-          observationPeriodDays: 180,
-          expiryDate: moment().add(182, "days").toDate(),
-          status: "in_storage",
-          isExpiringSoon: false,
-          remarks: "检测合格，待完善留样信息",
-        });
-        await defaultSample.save();
-        responseData.retentionSample = defaultSample;
-      }
+      await defaultSample.save();
+      responseData.retentionSample = defaultSample;
     }
 
     res.json({
